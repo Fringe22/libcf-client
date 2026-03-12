@@ -29,7 +29,8 @@ extern "C" {
 typedef enum cf_client_signer_type {
     CF_CLIENT_SIGNER_BUILTIN = 0,
     CF_CLIENT_SIGNER_EXTERNAL,
-    CF_CLIENT_SIGNER_REMOTE_NODE
+    CF_CLIENT_SIGNER_REMOTE_NODE,
+    CF_CLIENT_SIGNER_DELEGATED       /**< Delegated key: externally generated enc_key for receipt signing */
 } cf_client_signer_type_t;
 
 typedef int (*cf_client_sign_tx_cb_t)(const dap_chain_datum_tx_t *a_tx, size_t a_size,
@@ -63,6 +64,13 @@ typedef struct cf_client_signer_config {
         } remote_node;
     };
 } cf_client_signer_config_t;
+
+/**
+ * @brief Set delegated key for receipt/tx signing
+ * @param a_key Encryption key (ownership NOT transferred, caller manages lifecycle)
+ * @return 0 on success
+ */
+int cf_client_signer_set_delegated_key(dap_enc_key_t *a_key);
 
 int  cf_client_signer_init(const cf_client_signer_config_t *a_config);
 void cf_client_signer_deinit(void);

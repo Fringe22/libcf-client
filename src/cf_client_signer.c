@@ -22,6 +22,7 @@
 static struct {
     bool initialized;
     cf_client_signer_config_t cfg;
+    dap_enc_key_t *delegated_key;      // Not owned — lifecycle managed by caller
     pthread_mutex_t mutex;
 } s_sig = {0};
 
@@ -231,6 +232,42 @@ static int s_remote_get_addr(dap_chain_net_id_t a_net_id, dap_chain_addr_t *a_ou
     return rc;
 }
 
+/* === Delegated key ====================================================== */
+
+static int s_delegated_sign_tx(const dap_chain_datum_tx_t *a_tx, size_t a_size,
+                                dap_chain_datum_tx_t **a_out, size_t *a_out_size)
+{
+    if (!s_sig.delegated_key) { log_it(L_ERROR, "No delegated key set"); return -1; }
+
+    dap_chain_datum_tx_t *tx = DAP_DUP_SIZE(a_tx, a_size);
+    if (!tx) return -2;
+
+    int rc = dap_chain_datum_tx_add_sign_item(&tx, s_sig.delegated_key);
+    if (rc != 1) { DAP_DELETE(tx); return -3; }
+
+    *a_out = tx;
+    *a_out_size = dap_chain_datum_tx_get_size(tx);
+    return 0;
+}
+
+static dap_chain_datum_tx_receipt_t* s_delegated_sign_receipt(
+    dap_chain_datum_tx_receipt_t *a_r, size_t a_size)
+{
+    (void)a_size;
+    if (!s_sig.delegated_key) return NULL;
+    return dap_chain_datum_tx_receipt_sign_add(a_r, s_sig.delegated_key);
+}
+
+static int s_delegated_get_pkey_hash(dap_hash_fast_t *a_h)
+{
+    if (!s_sig.delegated_key) return -1;
+    dap_pkey_t *pk = dap_pkey_from_enc_key(s_sig.delegated_key);
+    if (!pk) return -2;
+    dap_pkey_get_hash(pk, a_h);
+    DAP_DELETE(pk);
+    return 0;
+}
+
 /* === Public API ========================================================= */
 
 int cf_client_signer_init(const cf_client_signer_config_t *a_cfg)
@@ -240,9 +277,9 @@ int cf_client_signer_init(const cf_client_signer_config_t *a_cfg)
     pthread_mutex_init(&s_sig.mutex, NULL);
     s_sig.cfg = *a_cfg;
     s_sig.initialized = true;
-    const char *ts[] = {"builtin-wallet", "external-callback", "remote-node"};
+    const char *ts[] = {"builtin-wallet", "external-callback", "remote-node", "delegated-key"};
     log_it(L_NOTICE, "Signer initialized: %s",
-           a_cfg->type <= CF_CLIENT_SIGNER_REMOTE_NODE ? ts[a_cfg->type] : "unknown");
+           a_cfg->type <= CF_CLIENT_SIGNER_DELEGATED ? ts[a_cfg->type] : "unknown");
     return 0;
 }
 
@@ -281,6 +318,8 @@ int cf_client_signer_sign_tx(const dap_chain_datum_tx_t *a_tx, size_t a_size,
             return -2;
         case CF_CLIENT_SIGNER_REMOTE_NODE:
             return s_remote_sign_tx(a_tx, a_size, a_out, a_out_size);
+        case CF_CLIENT_SIGNER_DELEGATED:
+            return s_delegated_sign_tx(a_tx, a_size, a_out, a_out_size);
         default: return -3;
     }
 }
@@ -299,6 +338,8 @@ dap_chain_datum_tx_receipt_t* cf_client_signer_sign_receipt(
             return NULL;
         case CF_CLIENT_SIGNER_REMOTE_NODE:
             return s_remote_sign_receipt(a_r, a_size);
+        case CF_CLIENT_SIGNER_DELEGATED:
+            return s_delegated_sign_receipt(a_r, a_size);
         default: return NULL;
     }
 }
@@ -310,6 +351,7 @@ int cf_client_signer_get_pkey_hash(dap_hash_fast_t *a_h)
         case CF_CLIENT_SIGNER_BUILTIN:     return s_builtin_get_pkey_hash(a_h);
         case CF_CLIENT_SIGNER_EXTERNAL:    return -2;
         case CF_CLIENT_SIGNER_REMOTE_NODE: return s_remote_get_pkey_hash(a_h);
+        case CF_CLIENT_SIGNER_DELEGATED:   return s_delegated_get_pkey_hash(a_h);
         default: return -3;
     }
 }
@@ -321,6 +363,18 @@ int cf_client_signer_get_addr(dap_chain_net_id_t a_net_id, dap_chain_addr_t *a_o
         case CF_CLIENT_SIGNER_BUILTIN:     return s_builtin_get_addr(a_net_id, a_out);
         case CF_CLIENT_SIGNER_EXTERNAL:    return -2;
         case CF_CLIENT_SIGNER_REMOTE_NODE: return s_remote_get_addr(a_net_id, a_out);
+        case CF_CLIENT_SIGNER_DELEGATED:   return -2;
         default: return -3;
     }
+}
+
+int cf_client_signer_set_delegated_key(dap_enc_key_t *a_key)
+{
+    if (!a_key) return -1;
+    pthread_mutex_lock(&s_sig.mutex);
+    s_sig.delegated_key = a_key;
+    s_sig.cfg.type = CF_CLIENT_SIGNER_DELEGATED;
+    pthread_mutex_unlock(&s_sig.mutex);
+    log_it(L_NOTICE, "Delegated key set for signer");
+    return 0;
 }
